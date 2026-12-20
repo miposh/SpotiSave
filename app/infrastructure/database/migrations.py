@@ -52,7 +52,7 @@ def _apply_pending_migrations_sync(
     head = heads[0]
     engine = create_engine(build_postgres_url(postgres), pool_pre_ping=True)
     try:
-        with engine.connect() as connection:
+        with engine.begin() as connection:
             lock_key = _advisory_lock_key(postgres.name)
             connection.exec_driver_sql("SELECT pg_advisory_xact_lock(%s)", (lock_key,))
 
