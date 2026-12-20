@@ -75,7 +75,7 @@ spotify-collection-start = { $title } · { $count ->
                              [one] { $count } трек
                              [few] { $count } трека
                             *[other] { $count } треков
-                           }. Проверяю каталог…
+                           }. Скачиваю…
 
 spotify-collection-done = Готово: { $downloaded } из { $total } треков.
 
@@ -87,13 +87,9 @@ spotify-download-failed = Не удалось загрузить MP3.
 
 spotify-upload-failed = Telegram не принял файл.
 
-spotify-error-no-catalog-match = В каталоге нет однозначного совпадения по названию и исполнителям.
+spotify-error-video-not-found = SpotSaver не нашёл аудиоисточник для этого трека.
 
-spotify-error-no-track-page = Каталог не вернул страницу трека.
-
-spotify-error-duration-mismatch = Длительность файла в каталоге не совпала с метаданными Spotify.
-
-spotify-error-no-mp3-link = Каталог не опубликовал ссылку для скачивания MP3.
+spotify-error-download-link-missing = SpotSaver не смог подготовить MP3 для этого трека.
 
 spotify-error-private-playlist = Список треков этого плейлиста недоступен без входа. Пришлите ссылку на публичный плейлист Spotify.
 
@@ -107,10 +103,10 @@ spotify-error-missing-track-metadata = У трека нет названия и�
 
 spotify-error-invalid-duration = Не удалось определить длительность трека.
 
-spotify-error-invalid-content-type = Ссылка каталога вернула страницу вместо MP3.
+spotify-error-invalid-content-type = Сервис вернул страницу вместо MP3.
 
 spotify-error-file-too-large = MP3 превышает лимит загрузки бота в 50 МБ.
 
-spotify-error-invalid-mp3-header = Ссылка каталога вернула файл без заголовка MP3.
+spotify-error-invalid-mp3-header = Сервис вернул файл без заголовка MP3.
 
-spotify-error-empty-audio = Ссылка каталога вернула пустой или неполный файл.
+spotify-error-empty-audio = Сервис вернул пустой или неполный файл.

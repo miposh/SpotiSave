@@ -85,7 +85,6 @@ async def handle_spotify_link(
                     await message.answer(i18n.spotify.metadata.failed())
                     return
 
-                album_downloads = {}
                 if link.is_collection:
                     title = collection.title or (
                         i18n.spotify.playlist.fallback()
@@ -98,15 +97,6 @@ async def handle_spotify_link(
                             count=len(collection.items),
                         )
                     )
-                    if link.is_album and collection.artist:
-                        try:
-                            album_downloads = (
-                                await spotify_downloader.find_album_downloads(
-                                    client, title, collection.artist
-                                )
-                            )
-                        except (HTTPError, ValueError):
-                            logger.warning("Album catalog lookup failed")
 
                 missing: list[str] = []
                 total = len(collection.items)
@@ -122,7 +112,6 @@ async def handle_spotify_link(
                                 item,
                                 Path(temp_dir),
                                 prefix=prefix,
-                                album_downloads=album_downloads,
                             )
                             await _send_audio_with_retry(message, track)
                         continue

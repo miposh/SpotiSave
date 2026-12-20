@@ -70,22 +70,14 @@ class CacheConfig(BaseModel):
 
 
 class SpotifyConfig(BaseModel):
-    metadata_url: str = Field(
-        default="https://spotsaver.net/api/spotify/",
-        description="SpotSaver metadata API endpoint.",
-    )
-    track_catalog_url: str = Field(
-        default="https://muzkach.net/",
-        description="HTTP track catalog base URL.",
-    )
-    album_catalog_url: str = Field(
-        default="https://gogi.expert",
-        description="HTTP album catalog base URL.",
+    spotsaver_base_url: str = Field(
+        default="https://spotsaver.net",
+        description="SpotSaver base URL for Spotify metadata and MP3 conversion.",
     )
     http_timeout: float = Field(
-        default=25.0,
+        default=60.0,
         gt=0,
-        description="HTTP timeout in seconds for Spotify metadata and catalog.",
+        description="HTTP timeout in seconds for SpotSaver requests and MP3 streaming.",
     )
     max_audio_size: int = Field(
         default=50_000_000,

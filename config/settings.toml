@@ -37,9 +37,7 @@
         USE_CACHE = false
 
     [development.spotify]
-        METADATA_URL = 'https://spotsaver.net/api/spotify/'
-        TRACK_CATALOG_URL = 'https://muzkach.net/'
-        ALBUM_CATALOG_URL = 'https://gogi.expert'
-        HTTP_TIMEOUT = 25.0
+        SPOTSAVER_BASE_URL = 'https://spotsaver.net'
+        HTTP_TIMEOUT = 60.0
         MAX_AUDIO_SIZE = 50000000
         MAX_CONCURRENT_DOWNLOADS = 1

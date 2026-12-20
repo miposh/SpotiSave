@@ -1,5 +1,4 @@
 from app.services.spotify.downloader import (
-    AlbumDownloads,
     DownloadedTrack,
     DownloadSlotBusy,
     SpotifyCollection,
@@ -17,7 +16,6 @@ from app.services.spotify.links import (
 )
 
 __all__ = [
-    "AlbumDownloads",
     "DownloadSlotBusy",
     "DownloadedTrack",
     "InvalidSpotifyUrl",

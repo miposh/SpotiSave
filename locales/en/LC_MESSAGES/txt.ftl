@@ -73,7 +73,7 @@ spotify-album-fallback = Spotify Album
 spotify-collection-start = { $title } · { $count ->
                              [one] { $count } track
                             *[other] { $count } tracks
-                           }. Checking catalog…
+                           }. Downloading…
 
 spotify-collection-done = Done: { $downloaded } of { $total } tracks.
 
@@ -85,13 +85,9 @@ spotify-download-failed = Failed to download MP3.
 
 spotify-upload-failed = Telegram rejected the audio file.
 
-spotify-error-no-catalog-match = No unambiguous match for this title and artists was found in the catalog.
+spotify-error-video-not-found = SpotSaver could not find an audio source for this track.
 
-spotify-error-no-track-page = The catalog did not return a track page.
-
-spotify-error-duration-mismatch = Track duration in the catalog did not match Spotify metadata.
-
-spotify-error-no-mp3-link = The catalog did not provide an MP3 download link.
+spotify-error-download-link-missing = SpotSaver could not prepare an MP3 for this track.
 
 spotify-error-private-playlist = This playlist cannot be accessed without logging in. Please send a link to a public Spotify playlist.
 
@@ -105,10 +101,10 @@ spotify-error-missing-track-metadata = The track is missing a title or artist.
 
 spotify-error-invalid-duration = Could not determine the track duration.
 
-spotify-error-invalid-content-type = The catalog link returned a webpage instead of an MP3.
+spotify-error-invalid-content-type = The service returned a webpage instead of an MP3.
 
 spotify-error-file-too-large = The MP3 exceeds the 50 MB bot upload limit.
 
-spotify-error-invalid-mp3-header = The catalog link returned a file without a valid MP3 header.
+spotify-error-invalid-mp3-header = The service returned a file without a valid MP3 header.
 
-spotify-error-empty-audio = The catalog link returned an empty or incomplete file.
+spotify-error-empty-audio = The service returned an empty or incomplete file.
