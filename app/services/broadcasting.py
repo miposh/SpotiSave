@@ -119,20 +119,43 @@ def extract_album_item(message: Message) -> dict[str, Any] | None:
     return item
 
 
-def build_reply_markup(buttons: list[dict[str, Any]]) -> InlineKeyboardMarkup | None:
+def _build_inline_button(button: dict[str, Any]) -> InlineKeyboardButton:
+    kwargs: dict[str, Any] = {
+        "text": button["text"],
+        "url": button["url"],
+    }
+    if button.get("icon_custom_emoji_id"):
+        kwargs["icon_custom_emoji_id"] = button["icon_custom_emoji_id"]
+    if button.get("style"):
+        kwargs["style"] = button["style"]
+    return InlineKeyboardButton(**kwargs)
+
+
+def count_buttons(buttons: list[Any] | None) -> int:
+    if not buttons:
+        return 0
+    total = 0
+    for entry in buttons:
+        if isinstance(entry, list):
+            total += len(entry)
+        elif isinstance(entry, dict):
+            total += 1
+    return total
+
+
+def build_reply_markup(buttons: list[Any]) -> InlineKeyboardMarkup | None:
     if not buttons:
         return None
 
     keyboard: list[list[InlineKeyboardButton]] = []
-    for button in buttons:
-        kwargs: dict[str, Any] = {
-            "text": button["text"],
-            "url": button["url"],
-        }
-        if button.get("icon_custom_emoji_id"):
-            kwargs["icon_custom_emoji_id"] = button["icon_custom_emoji_id"]
-        keyboard.append([InlineKeyboardButton(**kwargs)])
-    return InlineKeyboardMarkup(inline_keyboard=keyboard)
+    for entry in buttons:
+        if isinstance(entry, list):
+            row = [_build_inline_button(button) for button in entry]
+            if row:
+                keyboard.append(row)
+        elif isinstance(entry, dict):
+            keyboard.append([_build_inline_button(entry)])
+    return InlineKeyboardMarkup(inline_keyboard=keyboard) if keyboard else None
 
 
 def _caption_kwargs(

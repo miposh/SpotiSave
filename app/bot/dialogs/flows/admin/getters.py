@@ -10,7 +10,7 @@ from app.bot.dialogs.flows.admin.albums import album_buffer
 from app.bot.enums.roles import UserRole
 from app.infrastructure.database.db import DB
 from app.infrastructure.database.models.user import UserModel
-from app.services.broadcasting import CONTENT_TYPE_LABELS
+from app.services.broadcasting import CONTENT_TYPE_LABELS, count_buttons
 
 ROLE_LABELS = {
     UserRole.OWNER: "владелец",
@@ -268,6 +268,35 @@ async def get_broadcast_content(dialog_manager: DialogManager, **kwargs) -> dict
     }
 
 
+def _draft_preview(draft: dict) -> tuple[MediaAttachment | None, str]:
+    kind = draft.get("kind", "text")
+    content_text = _draft_text(draft)
+    escaped_text = escape(content_text, quote=False)
+
+    if kind in MEDIA_CONTENT_TYPES and draft.get("file_id"):
+        return (
+            MediaAttachment(
+                MEDIA_CONTENT_TYPES[kind],
+                file_id=MediaId(draft["file_id"]),
+            ),
+            escaped_text,
+        )
+    if kind == "text":
+        return None, escaped_text or "—"
+    if kind == "album":
+        count = len(draft.get("items", []))
+        header = f"<b>Альбом ({count} элементов)</b>"
+        return None, f"{header}\n\n{escaped_text}" if escaped_text else header
+    label = CONTENT_TYPE_LABELS.get(kind, kind)
+    return None, f"<b>Пост ({label})</b>"
+
+
+def _has_spoiler(draft: dict) -> bool:
+    if draft.get("kind") == "album":
+        return any(item.get("has_spoiler") for item in draft.get("items", []))
+    return bool(draft.get("has_spoiler"))
+
+
 async def get_broadcast_menu(dialog_manager: DialogManager, **kwargs) -> dict:
     draft = _draft(dialog_manager)
     buttons = dialog_manager.dialog_data.get("broadcast_buttons") or []
@@ -278,24 +307,7 @@ async def get_broadcast_menu(dialog_manager: DialogManager, **kwargs) -> dict:
 
     kind = draft.get("kind", "text")
     content_text = _draft_text(draft)
-    escaped_text = escape(content_text, quote=False)
-
-    post_media: MediaAttachment | None = None
-    if kind in MEDIA_CONTENT_TYPES and draft.get("file_id"):
-        post_media = MediaAttachment(
-            MEDIA_CONTENT_TYPES[kind],
-            file_id=MediaId(draft["file_id"]),
-        )
-        post_text = escaped_text
-    elif kind == "text":
-        post_text = escaped_text or "—"
-    elif kind == "album":
-        count = len(draft.get("items", []))
-        header = f"<b>Альбом ({count} элементов)</b>"
-        post_text = f"{header}\n\n{escaped_text}" if escaped_text else header
-    else:
-        label = CONTENT_TYPE_LABELS.get(kind, kind)
-        post_text = f"<b>Пост ({label})</b>"
+    post_media, post_text = _draft_preview(draft)
 
     is_text_post = kind == "text"
     is_captionable_media = kind in CAPTIONABLE_KINDS
@@ -304,7 +316,8 @@ async def get_broadcast_menu(dialog_manager: DialogManager, **kwargs) -> dict:
     caption_button = (
         "Изменить описание" if content_text.strip() else "Добавить описание"
     )
-    buttons_label = f"Кнопки ({len(buttons)})" if buttons else "Кнопки"
+    total_buttons = count_buttons(buttons)
+    buttons_label = f"Кнопки ({total_buttons})" if total_buttons else "Кнопки"
 
     return {
         "post_media": post_media,
@@ -324,36 +337,51 @@ async def get_broadcast_menu(dialog_manager: DialogManager, **kwargs) -> dict:
 async def get_broadcast_media(dialog_manager: DialogManager, **kwargs) -> dict:
     draft = _draft(dialog_manager)
     kind = draft.get("kind", "text")
-    has_media = kind != "text"
+    post_media, post_text = _draft_preview(draft)
+    supports_spoiler = kind in {"photo", "video", "animation"} or (
+        kind == "album"
+        and any(
+            item.get("kind") in {"photo", "video"} for item in draft.get("items", [])
+        )
+    )
+    spoiler = _has_spoiler(draft)
+    return {
+        "post_media": post_media,
+        "post_text": post_text,
+        "supports_spoiler": supports_spoiler,
+        "spoiler_button": "Спойлер: да" if spoiler else "Спойлер: нет",
+    }
+
+
+async def get_broadcast_media_upload(dialog_manager: DialogManager, **kwargs) -> dict:
+    draft = _draft(dialog_manager)
+    has_media = draft.get("kind", "text") != "text"
     text = (
         "Отправьте новое медиа (фото, видео, документ, аудио или GIF), "
-        "чтобы заменить текущее, или удалите медиа."
+        "чтобы заменить текущее."
         if has_media
         else "Отправьте фото, видео, документ, аудио или GIF, "
         "чтобы прикрепить к тексту поста."
     )
-    return {
-        "media_prompt_text": text,
-        "can_remove_media": has_media,
-    }
+    return {"media_upload_text": text}
 
 
 async def get_broadcast_buttons(dialog_manager: DialogManager, **kwargs) -> dict:
     buttons = dialog_manager.dialog_data.get("broadcast_buttons") or []
-    items = [
-        {
-            "index": index,
-            "label": f"Удалить: {button['text']}",
-        }
-        for index, button in enumerate(buttons)
-    ]
+    total = count_buttons(buttons)
     return {
-        "buttons_items": items,
-        "has_buttons": bool(buttons),
+        "has_buttons": total > 0,
         "buttons_text": (
-            "<b>Кнопки рассылки</b>\n\n"
-            f"Сейчас добавлено: <b>{len(buttons)}</b>.\n"
-            "Нажмите на кнопку, чтобы удалить её, или добавьте новую."
+            "<b>КНОПКИ: URL-кнопки</b>\n\n"
+            "Отправьте боту список URL-кнопок в следующем формате:\n\n"
+            "<blockquote>Кнопка 1 - http://t.me\n"
+            "Кнопка 2 - http://t.me</blockquote>\n\n"
+            "Чтобы поставить кнопки в один ряд, используйте разделитель «  |  »:\n\n"
+            "<blockquote>Кнопка 1 - http://t.me | Кнопка 2 - http://t.me</blockquote>\n\n"
+            "Чтобы установить цвет кнопке, добавьте «!r», «!g» или «!b» "
+            "перед кнопкой:\n\n"
+            "<blockquote>!r Красный - https://t.me | "
+            "!g Зелёный - https://t.me</blockquote>"
         ),
     }
 
@@ -361,6 +389,7 @@ async def get_broadcast_buttons(dialog_manager: DialogManager, **kwargs) -> dict
 async def get_broadcast_confirm(dialog_manager: DialogManager, **kwargs) -> dict:
     recipients = await _db(dialog_manager).users.list_recipient_ids()
     buttons = dialog_manager.dialog_data.get("broadcast_buttons") or []
+    total_buttons = count_buttons(buttons)
     draft = _draft(dialog_manager)
     kind = draft.get("kind", "—")
     disable_notification = bool(
@@ -371,7 +400,7 @@ async def get_broadcast_confirm(dialog_manager: DialogManager, **kwargs) -> dict
     repeat_label = REPEAT_LABELS.get(repeat_hours, f"каждые {repeat_hours} ч")
 
     album_note = ""
-    if kind == "album" and buttons:
+    if kind == "album" and total_buttons:
         album_note = (
             "\n\nПримечание: Telegram не прикрепляет inline-кнопки к альбому, "
             "поэтому они уйдут отдельным сообщением сразу после него."
@@ -385,7 +414,7 @@ async def get_broadcast_confirm(dialog_manager: DialogManager, **kwargs) -> dict
             f"Получателей: <b>{len(recipients)}</b>\n"
             f"Уведомление: <b>{'выкл' if disable_notification else 'вкл'}</b>\n"
             f"Закрепить: <b>{'да' if pin_message else 'нет'}</b>\n"
-            f"Кнопок: <b>{len(buttons)}</b>"
+            f"Кнопок: <b>{total_buttons}</b>"
             f"{album_note}"
         ),
         "repeat_button": f"Автоповтор: {repeat_label}",

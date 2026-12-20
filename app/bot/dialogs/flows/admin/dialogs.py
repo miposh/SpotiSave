@@ -1,10 +1,12 @@
 from aiogram.enums import ContentType
-from aiogram_dialog import Dialog, Window
+from aiogram.types import InlineKeyboardButton
+from aiogram_dialog import Dialog, DialogManager, Window
 from aiogram_dialog.widgets.input import MessageInput, TextInput
 from aiogram_dialog.widgets.kbd import (
     Button,
     Cancel,
     Column,
+    Keyboard,
     Row,
     ScrollingGroup,
     Select,
@@ -21,6 +23,7 @@ from app.bot.dialogs.flows.admin.getters import (
     get_broadcast_confirm,
     get_broadcast_content,
     get_broadcast_media,
+    get_broadcast_media_upload,
     get_broadcast_menu,
     get_statistics,
     get_user_detail,
@@ -28,7 +31,6 @@ from app.bot.dialogs.flows.admin.getters import (
 )
 from app.bot.dialogs.flows.admin.handlers import (
     add_admin_by_id,
-    button_url_factory,
     cancel_broadcast,
     cancel_scheduled_broadcasts,
     clear_broadcast_buttons,
@@ -36,20 +38,17 @@ from app.bot.dialogs.flows.admin.handlers import (
     delete_welcome_sticker,
     edit_broadcast_text,
     finish_album,
-    invalid_button_url,
     invalid_schedule_time,
     invalid_user_id,
     open_selected_user,
     open_user_by_id,
     preview_broadcast,
+    process_broadcast_buttons,
     process_broadcast_content,
-    process_button_text,
     remove_admin,
-    remove_broadcast_button,
     remove_broadcast_media,
     replace_broadcast_media,
     reset_admin_dialog_data,
-    save_button_url,
     save_welcome_sticker,
     schedule_broadcast,
     schedule_time_factory,
@@ -57,14 +56,25 @@ from app.bot.dialogs.flows.admin.handlers import (
     start_new_broadcast,
     toggle_broadcast_notification,
     toggle_broadcast_pin,
+    toggle_broadcast_spoiler,
     toggle_maintenance_mode,
     toggle_user_admin,
     toggle_user_ban,
     user_id_factory,
 )
 from app.bot.dialogs.flows.admin.states import AdminSG
+from app.services.broadcasting import build_reply_markup
 
 BACK_TO_MENU_TEXT = Const("← В меню")
+
+
+class BroadcastPreviewButtons(Keyboard):
+    async def _render_keyboard(
+        self, data: dict, manager: DialogManager
+    ) -> list[list[InlineKeyboardButton]]:
+        buttons = manager.dialog_data.get("broadcast_buttons") or []
+        markup = build_reply_markup(buttons)
+        return markup.inline_keyboard if markup else []
 
 
 admin_dialog = Dialog(
@@ -243,6 +253,7 @@ admin_dialog = Dialog(
     Window(
         DynamicMedia("post_media"),
         Format("{post_text}"),
+        BroadcastPreviewButtons(),
         Row(
             SwitchTo(
                 Const("Изменить текст"),
@@ -252,7 +263,7 @@ admin_dialog = Dialog(
             SwitchTo(
                 Const("Добавить медиа"),
                 id="add_broadcast_media_btn",
-                state=AdminSG.broadcast_media,
+                state=AdminSG.broadcast_media_upload,
             ),
             when="is_text_post",
         ),
@@ -308,14 +319,24 @@ admin_dialog = Dialog(
         state=AdminSG.broadcast_menu,
     ),
     Window(
-        Format("{media_prompt_text}"),
-        MessageInput(replace_broadcast_media, content_types=ContentType.ANY),
+        DynamicMedia("post_media"),
+        Format("{post_text}"),
         Column(
+            SwitchTo(
+                Const("Изменить медиа"),
+                id="change_broadcast_media_upload",
+                state=AdminSG.broadcast_media_upload,
+            ),
+            Button(
+                Format("{spoiler_button}"),
+                id="toggle_broadcast_spoiler",
+                on_click=toggle_broadcast_spoiler,
+                when="supports_spoiler",
+            ),
             Button(
                 Const("Удалить медиа"),
                 id="remove_broadcast_media",
                 on_click=remove_broadcast_media,
-                when="can_remove_media",
             ),
             SwitchTo(
                 Const("← Назад"),
@@ -325,6 +346,17 @@ admin_dialog = Dialog(
         ),
         getter=get_broadcast_media,
         state=AdminSG.broadcast_media,
+    ),
+    Window(
+        Format("{media_upload_text}"),
+        MessageInput(replace_broadcast_media, content_types=ContentType.ANY),
+        SwitchTo(
+            Const("← Назад"),
+            id="media_upload_back",
+            state=AdminSG.broadcast_menu,
+        ),
+        getter=get_broadcast_media_upload,
+        state=AdminSG.broadcast_media_upload,
     ),
     Window(
         Const(
@@ -341,28 +373,10 @@ admin_dialog = Dialog(
     ),
     Window(
         Format("{buttons_text}"),
-        ScrollingGroup(
-            Select(
-                Format("{item[label]}"),
-                id="broadcast_button_select",
-                item_id_getter=lambda item: item["index"],
-                items="buttons_items",
-                type_factory=int,
-                on_click=remove_broadcast_button,
-            ),
-            id="broadcast_buttons_scroll",
-            width=1,
-            height=5,
-            hide_on_single_page=True,
-        ),
+        MessageInput(process_broadcast_buttons, content_types=[ContentType.TEXT]),
         Column(
-            SwitchTo(
-                Const("Добавить кнопку"),
-                id="add_broadcast_button",
-                state=AdminSG.broadcast_button_text,
-            ),
             Button(
-                Const("Удалить все"),
+                Const("Удалить кнопки"),
                 id="clear_broadcast_buttons",
                 on_click=clear_broadcast_buttons,
                 when="has_buttons",
@@ -375,35 +389,6 @@ admin_dialog = Dialog(
         ),
         getter=get_broadcast_buttons,
         state=AdminSG.broadcast_buttons,
-    ),
-    Window(
-        Const(
-            "Отправьте текст кнопки. Если в нём есть премиум-эмодзи, первый "
-            "эмодзи будет использован как иконка кнопки, если Telegram разрешит "
-            "это для текущего бота."
-        ),
-        MessageInput(process_button_text, content_types=[ContentType.TEXT]),
-        SwitchTo(
-            Const("← Назад"),
-            id="button_text_back",
-            state=AdminSG.broadcast_buttons,
-        ),
-        state=AdminSG.broadcast_button_text,
-    ),
-    Window(
-        Const("Отправьте ссылку для кнопки: https://, http:// или tg://."),
-        TextInput(
-            id="broadcast_button_url_input",
-            type_factory=button_url_factory,
-            on_success=save_button_url,
-            on_error=invalid_button_url,
-        ),
-        SwitchTo(
-            Const("← Назад"),
-            id="button_url_back",
-            state=AdminSG.broadcast_button_text,
-        ),
-        state=AdminSG.broadcast_button_url,
     ),
     Window(
         Format("{confirm_text}"),

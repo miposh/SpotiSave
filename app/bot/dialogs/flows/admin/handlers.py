@@ -269,6 +269,28 @@ async def cancel_scheduled_broadcasts(
     await callback.answer(f"Остановлено рассылок: {count}")
 
 
+async def toggle_broadcast_spoiler(
+    callback: CallbackQuery, widget: Button, dialog_manager: DialogManager
+) -> None:
+    draft = dialog_manager.dialog_data.get("broadcast_draft")
+    if not draft:
+        await callback.answer("Сначала загрузите контент", show_alert=True)
+        return
+
+    if draft.get("kind") == "album":
+        items = draft.get("items", [])
+        currently = any(item.get("has_spoiler") for item in items)
+        new_value = not currently
+        for item in items:
+            if item.get("kind") in {"photo", "video"}:
+                item["has_spoiler"] = new_value
+    else:
+        new_value = not bool(draft.get("has_spoiler"))
+        draft["has_spoiler"] = new_value
+
+    await callback.answer("Спойлер включён" if new_value else "Спойлер выключен")
+
+
 async def toggle_broadcast_notification(
     callback: CallbackQuery, widget: Button, dialog_manager: DialogManager
 ) -> None:
@@ -547,73 +569,123 @@ def strip_custom_emoji_entities(
     return cleaned, icon_custom_emoji_id
 
 
-async def process_button_text(
+BUTTON_COLOR_STYLES = {
+    "!r": "danger",
+    "!g": "success",
+    "!b": "primary",
+}
+_BUTTON_SPEC_RE = re.compile(r"^(.*?)\s*-\s*((?:https?://|tg://)\S+)$")
+
+
+def parse_url_buttons(
+    text: str, entities: list[dict] | None = None
+) -> list[list[dict]]:
+    if not text or not text.strip():
+        raise ValueError("Список кнопок пуст.")
+
+    # Map character index -> custom_emoji_id for premium emoji icons
+    emoji_at: dict[int, str] = {}
+    if entities:
+        mapping = _utf16_index_map(text)
+        for entity in entities:
+            if entity.get("type") != MessageEntityType.CUSTOM_EMOJI.value:
+                continue
+            offset = int(entity["offset"])
+            length = int(entity["length"])
+            last_unit = offset + length - 1
+            if offset < len(mapping) and last_unit < len(mapping):
+                start = mapping[offset]
+                end = mapping[last_unit] + 1
+                for idx in range(start, end):
+                    emoji_at[idx] = entity["custom_emoji_id"]
+
+    rows: list[list[dict]] = []
+    cursor = 0
+    for raw_line in text.splitlines(keepends=True):
+        line_start = cursor
+        cursor += len(raw_line)
+        line = raw_line.strip()
+        if not line:
+            continue
+
+        row: list[dict] = []
+        search_from = line_start
+        for raw_part in line.split("|"):
+            part = raw_part.strip()
+            if not part:
+                raise ValueError(
+                    "Пустой элемент вокруг разделителя «|». "
+                    "Формат: Кнопка 1 - https://t.me | Кнопка 2 - https://t.me"
+                )
+            part_pos = text.find(part, search_from)
+            search_from = part_pos + len(part) if part_pos >= 0 else search_from
+
+            style: str | None = None
+            match_color = re.match(r"^(!r|!g|!b)\s+(.+)$", part, flags=re.IGNORECASE)
+            if match_color:
+                style = BUTTON_COLOR_STYLES[match_color.group(1).lower()]
+                spec = match_color.group(2).strip()
+            else:
+                spec = part
+
+            match = _BUTTON_SPEC_RE.fullmatch(spec)
+            if not match:
+                raise ValueError(
+                    f"Неверный формат кнопки: «{part}».\n"
+                    "Используйте: Название - https://t.me"
+                )
+
+            raw_label, url = match.group(1).strip(), match.group(2).strip()
+            icon_id: str | None = None
+            if part_pos >= 0:
+                label_pos = text.find(raw_label, part_pos)
+                if label_pos >= 0:
+                    cleaned_chars: list[str] = []
+                    for offset_i, ch in enumerate(raw_label):
+                        cid = emoji_at.get(label_pos + offset_i)
+                        if cid:
+                            if icon_id is None:
+                                icon_id = cid
+                        else:
+                            cleaned_chars.append(ch)
+                    raw_label = re.sub(r"\s+", " ", "".join(cleaned_chars)).strip()
+
+            if not raw_label:
+                raise ValueError("Текст кнопки не может быть пустым.")
+            if len(raw_label) > 64:
+                raise ValueError(
+                    f"Текст кнопки «{raw_label[:20]}…» длиннее 64 символов."
+                )
+
+            row.append(
+                {
+                    "text": raw_label,
+                    "url": url,
+                    "style": style,
+                    "icon_custom_emoji_id": icon_id,
+                }
+            )
+        if row:
+            rows.append(row)
+
+    if not rows:
+        raise ValueError("Список кнопок пуст.")
+    return rows
+
+
+async def process_broadcast_buttons(
     message: Message, widget: MessageInput, dialog_manager: DialogManager
 ) -> None:
-    text, icon_custom_emoji_id = strip_custom_emoji_entities(
-        message.text or "", serialize_entities(message.entities)
-    )
-    if not text:
-        await message.answer("Текст кнопки не может быть пустым.")
-        return
-    if len(text) > 64:
-        await message.answer("Текст кнопки не может быть длиннее 64 символов.")
+    try:
+        rows = parse_url_buttons(
+            message.text or "", serialize_entities(message.entities)
+        )
+    except ValueError as error:
+        await message.answer(str(error))
         return
 
-    dialog_manager.dialog_data["pending_button_text"] = text
-    dialog_manager.dialog_data["pending_button_icon"] = icon_custom_emoji_id
-    await dialog_manager.switch_to(AdminSG.broadcast_button_url)
-
-
-def button_url_factory(value: str) -> str:
-    url = value.strip()
-    if url.startswith(("https://", "http://", "tg://")):
-        return url
-    raise ValueError("Invalid button URL")
-
-
-async def invalid_button_url(
-    message: Message,
-    widget: ManagedTextInput[str],
-    dialog_manager: DialogManager,
-    error: ValueError,
-) -> None:
-    await message.answer("Ссылка должна начинаться с https://, http:// или tg://.")
-
-
-async def save_button_url(
-    message: Message,
-    widget: ManagedTextInput[str],
-    dialog_manager: DialogManager,
-    url: str,
-) -> None:
-    buttons = dialog_manager.dialog_data.setdefault("broadcast_buttons", [])
-    buttons.append(
-        {
-            "text": dialog_manager.dialog_data["pending_button_text"],
-            "url": url,
-            "icon_custom_emoji_id": dialog_manager.dialog_data.get(
-                "pending_button_icon"
-            ),
-        }
-    )
-    dialog_manager.dialog_data.pop("pending_button_text", None)
-    dialog_manager.dialog_data.pop("pending_button_icon", None)
-    await dialog_manager.switch_to(AdminSG.broadcast_buttons)
-
-
-async def remove_broadcast_button(
-    callback: CallbackQuery,
-    widget: Select,
-    dialog_manager: DialogManager,
-    index: int,
-) -> None:
-    buttons = dialog_manager.dialog_data.get("broadcast_buttons") or []
-    if 0 <= index < len(buttons):
-        buttons.pop(index)
-        await callback.answer("Кнопка удалена")
-    else:
-        await callback.answer("Кнопка уже удалена")
+    dialog_manager.dialog_data["broadcast_buttons"] = rows
+    await dialog_manager.switch_to(AdminSG.broadcast_menu)
 
 
 async def clear_broadcast_buttons(
