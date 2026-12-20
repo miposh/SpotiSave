@@ -10,7 +10,6 @@ def get_main_menu_commands(i18n: TranslatorRunner):
     menu_commands = {
         "/start": i18n.start.command.description(),
         "/lang": i18n.lang.command.description(),
-        "/help": i18n.help.command.description(),
     }
     main_menu_commands = [
         BotCommand(command=command, description=description)

@@ -17,7 +17,6 @@ from app.bot.dialogs.flows.admin.states import AdminSG
 from app.bot.dialogs.flows.settings.states import SettingsSG
 from app.bot.dialogs.flows.start.states import StartSG
 from app.bot.filters.dialog_filters import DialogStateFilter, DialogStateGroupFilter
-from app.bot.keyboards.links_kb import get_links_kb
 from app.bot.keyboards.menu_button import get_main_menu_commands
 from app.infrastructure.database.db import DB
 from app.infrastructure.database.models.user import UserModel
@@ -163,10 +162,3 @@ async def process_lang_command(
     message: Message, dialog_manager: DialogManager, i18n: TranslatorRunner
 ) -> None:
     await dialog_manager.switch_to(state=SettingsSG.lang)
-
-
-@commands_router.message(Command("help"))
-async def process_help_command(
-    message: Message, dialog_manager: DialogManager, i18n: TranslatorRunner
-) -> None:
-    await message.answer(text=i18n.help.command(), reply_markup=get_links_kb(i18n=i18n))
