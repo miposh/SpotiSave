@@ -18,13 +18,17 @@ ROLE_LABELS = {
     UserRole.USER: "пользователь",
 }
 
-REPEAT_LABELS = {
-    None: "нет",
-    6: "каждые 6 ч",
-    12: "каждые 12 ч",
-    24: "каждые 24 ч",
-    168: "каждые 7 дн",
-}
+
+def format_repeat_interval(seconds: int | None) -> str:
+    if not seconds:
+        return "нет"
+    if seconds % 86400 == 0:
+        return f"каждые {seconds // 86400} дн"
+    if seconds % 3600 == 0:
+        return f"каждые {seconds // 3600} ч"
+    if seconds % 60 == 0:
+        return f"каждые {seconds // 60} мин"
+    return f"каждые {seconds} сек"
 
 MEDIA_CONTENT_TYPES = {
     "photo": ContentType.PHOTO,
@@ -396,8 +400,8 @@ async def get_broadcast_confirm(dialog_manager: DialogManager, **kwargs) -> dict
         dialog_manager.dialog_data.get("broadcast_disable_notification", False)
     )
     pin_message = bool(dialog_manager.dialog_data.get("broadcast_pin_message", False))
-    repeat_hours = dialog_manager.dialog_data.get("broadcast_repeat_hours")
-    repeat_label = REPEAT_LABELS.get(repeat_hours, f"каждые {repeat_hours} ч")
+    repeat_seconds = dialog_manager.dialog_data.get("broadcast_repeat_seconds")
+    repeat_label = format_repeat_interval(repeat_seconds)
 
     album_note = ""
     if kind == "album" and total_buttons:
@@ -418,4 +422,38 @@ async def get_broadcast_confirm(dialog_manager: DialogManager, **kwargs) -> dict
             f"{album_note}"
         ),
         "repeat_button": f"Автоповтор: {repeat_label}",
+    }
+
+
+async def get_broadcast_repeat(dialog_manager: DialogManager, **kwargs) -> dict:
+    repeat_seconds = dialog_manager.dialog_data.get("broadcast_repeat_seconds")
+    current = format_repeat_interval(repeat_seconds)
+    return {
+        "repeat_text": (
+            "<b>Автоповтор рассылки</b>\n\n"
+            f"Текущий интервал: <b>{current}</b>\n\n"
+            "Выберите вариант кнопкой ниже или отправьте свой интервал сообщением.\n"
+            "Примеры: <code>30м</code>, <code>3ч</code>, <code>2д</code> "
+            "(или число часов, например <code>4</code>)."
+        ),
+        "has_repeat": bool(repeat_seconds),
+    }
+
+
+async def get_broadcast_schedule_time(
+    dialog_manager: DialogManager, **kwargs
+) -> dict:
+    raw_date = dialog_manager.dialog_data.get("broadcast_schedule_date") or ""
+    if raw_date:
+        parts = raw_date.split("-")
+        formatted = f"{parts[2]}.{parts[1]}.{parts[0]}" if len(parts) == 3 else raw_date
+    else:
+        formatted = "не выбрана"
+    return {
+        "schedule_time_text": (
+            "<b>Время отправки (МСК)</b>\n\n"
+            f"Выбрана дата: <b>{formatted}</b>\n\n"
+            "Выберите время кнопкой ниже или отправьте вручную в формате "
+            "<code>ЧЧ:ММ</code> (например <code>18:45</code>)."
+        )
     }

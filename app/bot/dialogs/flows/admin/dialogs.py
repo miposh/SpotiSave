@@ -4,6 +4,8 @@ from aiogram_dialog import Dialog, DialogManager, Window
 from aiogram_dialog.widgets.input import MessageInput, TextInput
 from aiogram_dialog.widgets.kbd import (
     Button,
+    Calendar,
+    CalendarConfig,
     Cancel,
     Column,
     Keyboard,
@@ -25,33 +27,40 @@ from app.bot.dialogs.flows.admin.getters import (
     get_broadcast_media,
     get_broadcast_media_upload,
     get_broadcast_menu,
+    get_broadcast_repeat,
+    get_broadcast_schedule_time,
     get_statistics,
     get_user_detail,
     get_users,
 )
 from app.bot.dialogs.flows.admin.handlers import (
+    MSK_TZ,
     add_admin_by_id,
     cancel_broadcast,
     cancel_scheduled_broadcasts,
     clear_broadcast_buttons,
-    cycle_broadcast_repeat,
     delete_welcome_sticker,
     edit_broadcast_text,
     finish_album,
-    invalid_schedule_time,
+    invalid_repeat_interval,
+    invalid_schedule_clock,
     invalid_user_id,
+    on_schedule_date_selected,
     open_selected_user,
     open_user_by_id,
-    preview_broadcast,
     process_broadcast_buttons,
     process_broadcast_content,
     remove_admin,
     remove_broadcast_media,
+    repeat_interval_factory,
     replace_broadcast_media,
     reset_admin_dialog_data,
+    save_custom_repeat_interval,
+    save_custom_schedule_clock,
     save_welcome_sticker,
-    schedule_broadcast,
-    schedule_time_factory,
+    schedule_clock_factory,
+    select_broadcast_repeat_preset,
+    select_schedule_time_preset,
     start_broadcast,
     start_new_broadcast,
     toggle_broadcast_notification,
@@ -392,17 +401,10 @@ admin_dialog = Dialog(
     ),
     Window(
         Format("{confirm_text}"),
-        Column(
-            Button(
-                Format("{repeat_button}"),
-                id="cycle_broadcast_repeat",
-                on_click=cycle_broadcast_repeat,
-            ),
-            Button(
-                Const("Копировать"),
-                id="preview_broadcast",
-                on_click=preview_broadcast,
-            ),
+        SwitchTo(
+            Format("{repeat_button}"),
+            id="open_broadcast_repeat",
+            state=AdminSG.broadcast_repeat,
         ),
         Row(
             SwitchTo(
@@ -425,15 +427,64 @@ admin_dialog = Dialog(
         state=AdminSG.broadcast_confirm,
     ),
     Window(
-        Const(
-            "Отправьте время отправки (по МСК) или задержку.\n\n"
-            "Примеры: 30м, 2ч, 1д, 18:30, 25.12.2026 18:30"
-        ),
+        Format("{repeat_text}"),
         TextInput(
-            id="broadcast_schedule_input",
-            type_factory=schedule_time_factory,
-            on_success=schedule_broadcast,
-            on_error=invalid_schedule_time,
+            id="broadcast_repeat_input",
+            type_factory=repeat_interval_factory,
+            on_success=save_custom_repeat_interval,
+            on_error=invalid_repeat_interval,
+        ),
+        Row(
+            Button(
+                Const("Каждые 6 ч"),
+                id="repeat_6h",
+                on_click=select_broadcast_repeat_preset,
+            ),
+            Button(
+                Const("Каждые 12 ч"),
+                id="repeat_12h",
+                on_click=select_broadcast_repeat_preset,
+            ),
+        ),
+        Row(
+            Button(
+                Const("Каждые 24 ч"),
+                id="repeat_24h",
+                on_click=select_broadcast_repeat_preset,
+            ),
+            Button(
+                Const("Каждые 48 ч"),
+                id="repeat_48h",
+                on_click=select_broadcast_repeat_preset,
+            ),
+        ),
+        Row(
+            Button(
+                Const("Каждые 7 дн"),
+                id="repeat_7d",
+                on_click=select_broadcast_repeat_preset,
+            ),
+            Button(
+                Const("Выключить"),
+                id="repeat_off",
+                on_click=select_broadcast_repeat_preset,
+                when="has_repeat",
+            ),
+        ),
+        SwitchTo(
+            Const("← Назад"),
+            id="repeat_back",
+            state=AdminSG.broadcast_confirm,
+        ),
+        getter=get_broadcast_repeat,
+        state=AdminSG.broadcast_repeat,
+    ),
+    Window(
+        Const("Выберите дату отправки рассылки (МСК):"),
+        Calendar(
+            id="broadcast_schedule_calendar",
+            on_click=on_schedule_date_selected,
+            config=CalendarConfig(timezone=MSK_TZ),
         ),
         SwitchTo(
             Const("← Назад"),
@@ -441,6 +492,51 @@ admin_dialog = Dialog(
             state=AdminSG.broadcast_confirm,
         ),
         state=AdminSG.broadcast_schedule,
+    ),
+    Window(
+        Format("{schedule_time_text}"),
+        TextInput(
+            id="broadcast_schedule_clock_input",
+            type_factory=schedule_clock_factory,
+            on_success=save_custom_schedule_clock,
+            on_error=invalid_schedule_clock,
+        ),
+        Row(
+            Button(
+                Const("09:00"),
+                id="time_09_00",
+                on_click=select_schedule_time_preset,
+            ),
+            Button(
+                Const("12:00"),
+                id="time_12_00",
+                on_click=select_schedule_time_preset,
+            ),
+            Button(
+                Const("15:00"),
+                id="time_15_00",
+                on_click=select_schedule_time_preset,
+            ),
+        ),
+        Row(
+            Button(
+                Const("18:00"),
+                id="time_18_00",
+                on_click=select_schedule_time_preset,
+            ),
+            Button(
+                Const("21:00"),
+                id="time_21_00",
+                on_click=select_schedule_time_preset,
+            ),
+        ),
+        SwitchTo(
+            Const("← Выбрать другую дату"),
+            id="schedule_time_back",
+            state=AdminSG.broadcast_schedule,
+        ),
+        getter=get_broadcast_schedule_time,
+        state=AdminSG.broadcast_schedule_time,
     ),
     on_close=reset_admin_dialog_data,
 )

@@ -16,4 +16,6 @@ class AdminSG(StatesGroup):
     broadcast_edit_text = State()
     broadcast_buttons = State()
     broadcast_confirm = State()
+    broadcast_repeat = State()
     broadcast_schedule = State()
+    broadcast_schedule_time = State()

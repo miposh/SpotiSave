@@ -3,17 +3,18 @@ import copy
 import logging
 import re
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from aiogram import Bot
 from aiogram.enums import MessageEntityType
 from aiogram.types import CallbackQuery, Message
 from aiogram_dialog import DialogManager
 from aiogram_dialog.widgets.input import ManagedTextInput, MessageInput
-from aiogram_dialog.widgets.kbd import Button, Select
+from aiogram_dialog.widgets.kbd import Button, ManagedCalendar, Select
 
 from app.bot.constants import OWNER_ID, is_owner
 from app.bot.dialogs.flows.admin.albums import album_buffer, cleanup_album_buffer
+from app.bot.dialogs.flows.admin.getters import format_repeat_interval
 from app.bot.dialogs.flows.admin.states import AdminSG
 from app.bot.enums.roles import UserRole
 from app.infrastructure.database.db import DB
@@ -21,7 +22,6 @@ from app.services.broadcasting import (
     broadcast_draft,
     extract_album_item,
     extract_single_draft,
-    send_draft,
     serialize_entities,
 )
 
@@ -32,15 +32,28 @@ BROADCAST_KEYS = (
     "broadcast_buttons",
     "broadcast_disable_notification",
     "broadcast_pin_message",
-    "broadcast_repeat_hours",
-    "pending_button_text",
-    "pending_button_icon",
+    "broadcast_repeat_seconds",
+    "broadcast_schedule_date",
     "album_media_group_id",
     "album_chat_id",
     "album_items_count",
 )
 
-REPEAT_CYCLE: list[int | None] = [None, 6, 12, 24, 168]
+REPEAT_PRESETS: dict[str, int | None] = {
+    "repeat_6h": 6 * 3600,
+    "repeat_12h": 12 * 3600,
+    "repeat_24h": 24 * 3600,
+    "repeat_48h": 48 * 3600,
+    "repeat_7d": 7 * 86400,
+    "repeat_off": None,
+}
+SCHEDULE_TIME_PRESETS: dict[str, tuple[int, int]] = {
+    "time_09_00": (9, 0),
+    "time_12_00": (12, 0),
+    "time_15_00": (15, 0),
+    "time_18_00": (18, 0),
+    "time_21_00": (21, 0),
+}
 MSK_TZ = timezone(timedelta(hours=3))
 
 broadcast_lock = asyncio.Lock()
@@ -313,16 +326,61 @@ async def toggle_broadcast_pin(
     )
 
 
-async def cycle_broadcast_repeat(
+async def select_broadcast_repeat_preset(
     callback: CallbackQuery, widget: Button, dialog_manager: DialogManager
 ) -> None:
-    current = dialog_manager.dialog_data.get("broadcast_repeat_hours")
-    try:
-        next_index = (REPEAT_CYCLE.index(current) + 1) % len(REPEAT_CYCLE)
-    except ValueError:
-        next_index = 0
-    dialog_manager.dialog_data["broadcast_repeat_hours"] = REPEAT_CYCLE[next_index]
-    await callback.answer()
+    seconds = REPEAT_PRESETS.get(widget.widget_id)
+    dialog_manager.dialog_data["broadcast_repeat_seconds"] = seconds
+    label = format_repeat_interval(seconds)
+    await callback.answer(f"Автоповтор: {label}")
+    await dialog_manager.switch_to(AdminSG.broadcast_confirm)
+
+
+def repeat_interval_factory(value: str) -> int:
+    raw = value.strip().lower()
+    if raw in {"0", "нет", "выкл", "off"}:
+        return 0
+
+    if raw.isdigit():
+        hours = int(raw)
+        if hours <= 0:
+            raise ValueError("Interval must be positive")
+        return hours * 3600
+
+    match = re.fullmatch(r"(\d+)\s*(м|m|мин|ч|h|час|д|d|дн)", raw)
+    if not match:
+        raise ValueError("Invalid repeat interval")
+
+    amount = int(match.group(1))
+    unit = match.group(2)
+    if amount <= 0:
+        raise ValueError("Interval must be positive")
+    if unit in {"м", "m", "мин"}:
+        return amount * 60
+    if unit in {"ч", "h", "час"}:
+        return amount * 3600
+    return amount * 86400
+
+
+async def invalid_repeat_interval(
+    message: Message,
+    widget: ManagedTextInput[int],
+    dialog_manager: DialogManager,
+    error: ValueError,
+) -> None:
+    await message.answer(
+        "Неверный формат интервала. Примеры: 30м, 3ч, 2д, 4 (часов) или 0 (выключить)."
+    )
+
+
+async def save_custom_repeat_interval(
+    message: Message,
+    widget: ManagedTextInput[int],
+    dialog_manager: DialogManager,
+    seconds: int,
+) -> None:
+    dialog_manager.dialog_data["broadcast_repeat_seconds"] = seconds or None
+    await dialog_manager.switch_to(AdminSG.broadcast_confirm)
 
 
 async def process_broadcast_content(
@@ -695,41 +753,12 @@ async def clear_broadcast_buttons(
     await callback.answer("Все кнопки удалены")
 
 
-async def preview_broadcast(
-    callback: CallbackQuery, widget: Button, dialog_manager: DialogManager
-) -> None:
-    draft = dialog_manager.dialog_data.get("broadcast_draft")
-    if not draft:
-        await callback.answer("Сначала загрузите контент", show_alert=True)
-        return
-
-    bot = dialog_manager.middleware_data["bot"]
-    buttons = dialog_manager.dialog_data.get("broadcast_buttons") or []
-    disable_notification = bool(
-        dialog_manager.dialog_data.get("broadcast_disable_notification", False)
-    )
-    try:
-        await send_draft(
-            bot,
-            chat_id=callback.message.chat.id,
-            draft=copy.deepcopy(draft),
-            buttons=copy.deepcopy(buttons),
-            disable_notification=disable_notification,
-        )
-    except Exception as error:
-        logger.exception("Broadcast preview failed")
-        await callback.answer(f"Не удалось отправить превью: {error}", show_alert=True)
-        return
-
-    await callback.answer("Копия поста отправлена ниже")
-
-
 async def _run_broadcast(
     *,
     bot: Bot,
     db: DB,
     draft: dict,
-    buttons: list[dict],
+    buttons: list,
     admin_id: int,
     disable_notification: bool = False,
     pin_message: bool = False,
@@ -771,12 +800,12 @@ async def _run_scheduled_loop(
     bot: Bot,
     db: DB,
     draft: dict,
-    buttons: list[dict],
+    buttons: list,
     admin_id: int,
     disable_notification: bool,
     pin_message: bool,
     initial_delay: float,
-    repeat_hours: int | None,
+    repeat_seconds: int | None,
 ) -> None:
     try:
         if initial_delay > 0:
@@ -792,78 +821,25 @@ async def _run_scheduled_loop(
                 disable_notification=disable_notification,
                 pin_message=pin_message,
             )
-            if not repeat_hours:
+            if not repeat_seconds:
                 return
-            await asyncio.sleep(repeat_hours * 3600)
+            await asyncio.sleep(repeat_seconds)
     except asyncio.CancelledError:
         logger.info("Scheduled broadcast cancelled")
 
 
-def schedule_time_factory(value: str) -> datetime:
-    raw = value.strip().lower()
-    now = datetime.now(MSK_TZ)
-
-    rel = re.fullmatch(r"(\d+)\s*(м|m|мин|ч|h|час|д|d|дн)", raw)
-    if rel:
-        amount = int(rel.group(1))
-        unit = rel.group(2)
-        if amount <= 0:
-            raise ValueError("Delay must be positive")
-        if unit in {"м", "m", "мин"}:
-            return now + timedelta(minutes=amount)
-        if unit in {"ч", "h", "час"}:
-            return now + timedelta(hours=amount)
-        return now + timedelta(days=amount)
-
-    for fmt in ("%d.%m.%Y %H:%M", "%d.%m %H:%M", "%H:%M"):
-        try:
-            parsed = datetime.strptime(raw, fmt)
-        except ValueError:
-            continue
-        if fmt == "%H:%M":
-            target = now.replace(
-                hour=parsed.hour, minute=parsed.minute, second=0, microsecond=0
-            )
-            if target <= now:
-                target += timedelta(days=1)
-            return target
-        if fmt == "%d.%m %H:%M":
-            target = parsed.replace(year=now.year, tzinfo=MSK_TZ)
-        else:
-            target = parsed.replace(tzinfo=MSK_TZ)
-        if target <= now:
-            raise ValueError("Scheduled time must be in the future")
-        return target
-
-    raise ValueError("Invalid schedule time format")
-
-
-async def invalid_schedule_time(
-    message: Message,
-    widget: ManagedTextInput[datetime],
+async def _launch_scheduled_broadcast(
     dialog_manager: DialogManager,
-    error: ValueError,
-) -> None:
-    await message.answer(
-        "Не удалось распознать время. "
-        "Примеры: 30м, 2ч, 1д, 18:30 или 25.12.2026 18:30 (МСК)."
-    )
-
-
-async def schedule_broadcast(
-    message: Message,
-    widget: ManagedTextInput[datetime],
-    dialog_manager: DialogManager,
+    *,
+    admin_id: int,
     target_time: datetime,
-) -> None:
+) -> str | None:
     draft = dialog_manager.dialog_data.get("broadcast_draft")
     if not draft:
-        await message.answer("Сначала загрузите контент рассылки.")
-        await dialog_manager.switch_to(AdminSG.broadcast_content)
-        return
+        return None
 
     delay = max(0.0, (target_time - datetime.now(MSK_TZ)).total_seconds())
-    repeat_hours = dialog_manager.dialog_data.get("broadcast_repeat_hours")
+    repeat_seconds = dialog_manager.dialog_data.get("broadcast_repeat_seconds")
     disable_notification = bool(
         dialog_manager.dialog_data.get("broadcast_disable_notification", False)
     )
@@ -877,22 +853,121 @@ async def schedule_broadcast(
             buttons=copy.deepcopy(
                 dialog_manager.dialog_data.get("broadcast_buttons") or []
             ),
-            admin_id=message.from_user.id,
+            admin_id=admin_id,
             disable_notification=disable_notification,
             pin_message=pin_message,
             initial_delay=delay,
-            repeat_hours=repeat_hours,
+            repeat_seconds=repeat_seconds,
         )
     )
     scheduled_broadcast_tasks.add(task)
     task.add_done_callback(scheduled_broadcast_tasks.discard)
 
     reset_broadcast_data(dialog_manager)
-    repeat_note = f" (автоповтор каждые {repeat_hours} ч)" if repeat_hours else ""
-    formatted_time = target_time.strftime("%d.%m.%Y %H:%M")
-    await message.answer(
-        f"Рассылка запланирована на {formatted_time} МСК{repeat_note}."
+    repeat_note = (
+        f" (автоповтор: {format_repeat_interval(repeat_seconds)})"
+        if repeat_seconds
+        else ""
     )
+    formatted_time = target_time.strftime("%d.%m.%Y %H:%M")
+    return f"Рассылка запланирована на {formatted_time} МСК{repeat_note}."
+
+
+async def on_schedule_date_selected(
+    callback: CallbackQuery,
+    widget: ManagedCalendar,
+    dialog_manager: DialogManager,
+    selected_date: date,
+) -> None:
+    today_msk = datetime.now(MSK_TZ).date()
+    if selected_date < today_msk:
+        await callback.answer("Нельзя выбрать прошедшую дату", show_alert=True)
+        return
+
+    dialog_manager.dialog_data["broadcast_schedule_date"] = selected_date.isoformat()
+    await dialog_manager.switch_to(AdminSG.broadcast_schedule_time)
+
+
+def schedule_clock_factory(value: str) -> tuple[int, int]:
+    match = re.fullmatch(r"(\d{1,2}):(\d{2})", value.strip())
+    if not match:
+        raise ValueError("Invalid HH:MM")
+    hour, minute = int(match.group(1)), int(match.group(2))
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise ValueError("Out of range HH:MM")
+    return hour, minute
+
+
+async def invalid_schedule_clock(
+    message: Message,
+    widget: ManagedTextInput[tuple[int, int]],
+    dialog_manager: DialogManager,
+    error: ValueError,
+) -> None:
+    await message.answer("Введите время в формате ЧЧ:ММ, например 18:45 (МСК).")
+
+
+def _build_target_datetime(dialog_manager: DialogManager, hour: int, minute: int):
+    raw_date = dialog_manager.dialog_data.get("broadcast_schedule_date")
+    if not raw_date:
+        return None
+    picked = date.fromisoformat(raw_date)
+    return datetime(picked.year, picked.month, picked.day, hour, minute, tzinfo=MSK_TZ)
+
+
+async def select_schedule_time_preset(
+    callback: CallbackQuery, widget: Button, dialog_manager: DialogManager
+) -> None:
+    preset = SCHEDULE_TIME_PRESETS.get(widget.widget_id)
+    if preset is None:
+        return
+
+    target = _build_target_datetime(dialog_manager, preset[0], preset[1])
+    if target is None:
+        await callback.answer("Сначала выберите дату", show_alert=True)
+        await dialog_manager.switch_to(AdminSG.broadcast_schedule)
+        return
+    if target <= datetime.now(MSK_TZ):
+        await callback.answer("Это время уже прошло", show_alert=True)
+        return
+
+    summary = await _launch_scheduled_broadcast(
+        dialog_manager, admin_id=callback.from_user.id, target_time=target
+    )
+    if summary is None:
+        await callback.answer("Сначала загрузите контент", show_alert=True)
+        await dialog_manager.switch_to(AdminSG.broadcast_content)
+        return
+
+    await callback.message.answer(summary)
+    await callback.answer("Рассылка запланирована")
+    await dialog_manager.switch_to(AdminSG.menu)
+
+
+async def save_custom_schedule_clock(
+    message: Message,
+    widget: ManagedTextInput[tuple[int, int]],
+    dialog_manager: DialogManager,
+    clock: tuple[int, int],
+) -> None:
+    target = _build_target_datetime(dialog_manager, clock[0], clock[1])
+    if target is None:
+        await message.answer("Сначала выберите дату в календаре.")
+        await dialog_manager.switch_to(AdminSG.broadcast_schedule)
+        return
+    if target <= datetime.now(MSK_TZ):
+        await message.answer("Выбранное время уже прошло. Укажите время в будущем.")
+        return
+
+    summary = await _launch_scheduled_broadcast(
+        dialog_manager, admin_id=message.from_user.id, target_time=target
+    )
+    if summary is None:
+        await message.answer("Сначала загрузите контент рассылки.")
+        await dialog_manager.switch_to(AdminSG.broadcast_content)
+        return
+
+    await message.answer(summary)
     await dialog_manager.switch_to(AdminSG.menu)
 
 
@@ -918,10 +993,10 @@ async def start_broadcast(
         dialog_manager.dialog_data.get("broadcast_disable_notification", False)
     )
     pin_message = bool(dialog_manager.dialog_data.get("broadcast_pin_message", False))
-    repeat_hours = dialog_manager.dialog_data.get("broadcast_repeat_hours")
+    repeat_seconds = dialog_manager.dialog_data.get("broadcast_repeat_seconds")
     admin_id = callback.from_user.id
 
-    if repeat_hours:
+    if repeat_seconds:
         task = asyncio.create_task(
             _run_scheduled_loop(
                 bot=bot,
@@ -932,7 +1007,7 @@ async def start_broadcast(
                 disable_notification=disable_notification,
                 pin_message=pin_message,
                 initial_delay=0.0,
-                repeat_hours=repeat_hours,
+                repeat_seconds=repeat_seconds,
             )
         )
         scheduled_broadcast_tasks.add(task)
