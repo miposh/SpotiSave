@@ -186,6 +186,7 @@ async def send_draft(
     chat_id: int,
     draft: dict[str, Any],
     buttons: list[dict[str, Any]] | None = None,
+    disable_notification: bool = False,
 ):
     reply_markup = build_reply_markup(buttons or [])
     kind = draft["kind"]
@@ -197,6 +198,7 @@ async def send_draft(
             entities=deserialize_entities(draft.get("entities")),
             parse_mode=None,
             reply_markup=reply_markup,
+            disable_notification=disable_notification,
         )
 
     if kind == "album":
@@ -206,7 +208,11 @@ async def send_draft(
             _build_input_media(item, caption_edited, index == 0)
             for index, item in enumerate(items[:10])
         ]
-        sent_messages = await bot.send_media_group(chat_id=chat_id, media=media)
+        sent_messages = await bot.send_media_group(
+            chat_id=chat_id,
+            media=media,
+            disable_notification=disable_notification,
+        )
         # Telegram does not support inline keyboards on media groups. When an
         # album has buttons, they are sent immediately after it in a compact
         # separate message.
@@ -216,6 +222,7 @@ async def send_draft(
                 text=ALBUM_BUTTONS_TEXT,
                 parse_mode=None,
                 reply_markup=reply_markup,
+                disable_notification=disable_notification,
             )
         return sent_messages
 
@@ -230,6 +237,7 @@ async def send_draft(
             chat_id=chat_id,
             photo=file_id,
             reply_markup=reply_markup,
+            disable_notification=disable_notification,
             **caption_kwargs,
             **visual_kwargs,
         )
@@ -238,6 +246,7 @@ async def send_draft(
             chat_id=chat_id,
             video=file_id,
             reply_markup=reply_markup,
+            disable_notification=disable_notification,
             **caption_kwargs,
             **visual_kwargs,
         )
@@ -246,43 +255,69 @@ async def send_draft(
             chat_id=chat_id,
             document=file_id,
             reply_markup=reply_markup,
+            disable_notification=disable_notification,
             **caption_kwargs,
         )
     if kind == "audio":
         return await bot.send_audio(
-            chat_id=chat_id, audio=file_id, reply_markup=reply_markup, **caption_kwargs
+            chat_id=chat_id,
+            audio=file_id,
+            reply_markup=reply_markup,
+            disable_notification=disable_notification,
+            **caption_kwargs,
         )
     if kind == "animation":
         return await bot.send_animation(
             chat_id=chat_id,
             animation=file_id,
             reply_markup=reply_markup,
+            disable_notification=disable_notification,
             **caption_kwargs,
             **visual_kwargs,
         )
     if kind == "voice":
         return await bot.send_voice(
-            chat_id=chat_id, voice=file_id, reply_markup=reply_markup, **caption_kwargs
+            chat_id=chat_id,
+            voice=file_id,
+            reply_markup=reply_markup,
+            disable_notification=disable_notification,
+            **caption_kwargs,
         )
     if kind == "video_note":
         return await bot.send_video_note(
-            chat_id=chat_id, video_note=file_id, reply_markup=reply_markup
+            chat_id=chat_id,
+            video_note=file_id,
+            reply_markup=reply_markup,
+            disable_notification=disable_notification,
         )
     if kind == "sticker":
         return await bot.send_sticker(
-            chat_id=chat_id, sticker=file_id, reply_markup=reply_markup
+            chat_id=chat_id,
+            sticker=file_id,
+            reply_markup=reply_markup,
+            disable_notification=disable_notification,
         )
 
     raise ValueError(f"Unsupported broadcast content kind: {kind}")
 
 
 async def _send_with_retry(
-    bot: Bot, *, chat_id: int, draft: dict[str, Any], buttons: list[dict[str, Any]]
-) -> None:
+    bot: Bot,
+    *,
+    chat_id: int,
+    draft: dict[str, Any],
+    buttons: list[dict[str, Any]],
+    disable_notification: bool = False,
+):
     while True:
         try:
-            await send_draft(bot, chat_id=chat_id, draft=draft, buttons=buttons)
-            return
+            return await send_draft(
+                bot,
+                chat_id=chat_id,
+                draft=draft,
+                buttons=buttons,
+                disable_notification=disable_notification,
+            )
         except TelegramRetryAfter as error:
             await asyncio.sleep(error.retry_after)
 
@@ -294,6 +329,8 @@ async def broadcast_draft(
     draft: dict[str, Any],
     buttons: list[dict[str, Any]],
     admin_id: int,
+    disable_notification: bool = False,
+    pin_message: bool = False,
 ) -> None:
     recipient_ids = await db.users.list_recipient_ids()
     sent = 0
@@ -302,8 +339,25 @@ async def broadcast_draft(
 
     for user_id in recipient_ids:
         try:
-            await _send_with_retry(bot, chat_id=user_id, draft=draft, buttons=buttons)
+            result = await _send_with_retry(
+                bot,
+                chat_id=user_id,
+                draft=draft,
+                buttons=buttons,
+                disable_notification=disable_notification,
+            )
             sent += 1
+            if pin_message:
+                first_msg = result[0] if isinstance(result, list) and result else result
+                if isinstance(first_msg, Message):
+                    try:
+                        await bot.pin_chat_message(
+                            chat_id=user_id,
+                            message_id=first_msg.message_id,
+                            disable_notification=disable_notification,
+                        )
+                    except TelegramBadRequest:
+                        pass
         except TelegramForbiddenError:
             blocked += 1
             await db.users.update_alive_status(user_id=user_id, is_alive=False)

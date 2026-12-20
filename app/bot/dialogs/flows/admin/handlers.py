@@ -3,6 +3,7 @@ import copy
 import logging
 import re
 import time
+from datetime import datetime, timedelta, timezone
 
 from aiogram import Bot
 from aiogram.enums import MessageEntityType
@@ -29,6 +30,9 @@ logger = logging.getLogger(__name__)
 BROADCAST_KEYS = (
     "broadcast_draft",
     "broadcast_buttons",
+    "broadcast_disable_notification",
+    "broadcast_pin_message",
+    "broadcast_repeat_hours",
     "pending_button_text",
     "pending_button_icon",
     "album_media_group_id",
@@ -36,9 +40,13 @@ BROADCAST_KEYS = (
     "album_items_count",
 )
 
+REPEAT_CYCLE: list[int | None] = [None, 6, 12, 24, 168]
+MSK_TZ = timezone(timedelta(hours=3))
+
 broadcast_lock = asyncio.Lock()
 broadcast_is_running = False
 broadcast_tasks: set[asyncio.Task] = set()
+scheduled_broadcast_tasks: set[asyncio.Task] = set()
 
 
 def _db(dialog_manager: DialogManager) -> DB:
@@ -251,6 +259,50 @@ async def cancel_broadcast(
     await callback.answer("Рассылка отменена")
 
 
+async def cancel_scheduled_broadcasts(
+    callback: CallbackQuery, widget: Button, dialog_manager: DialogManager
+) -> None:
+    count = len(scheduled_broadcast_tasks)
+    for task in list(scheduled_broadcast_tasks):
+        task.cancel()
+    scheduled_broadcast_tasks.clear()
+    await callback.answer(f"Остановлено рассылок: {count}")
+
+
+async def toggle_broadcast_notification(
+    callback: CallbackQuery, widget: Button, dialog_manager: DialogManager
+) -> None:
+    disabled = bool(
+        dialog_manager.dialog_data.get("broadcast_disable_notification", False)
+    )
+    dialog_manager.dialog_data["broadcast_disable_notification"] = not disabled
+    await callback.answer(
+        "Уведомление включено" if disabled else "Отправка без звука"
+    )
+
+
+async def toggle_broadcast_pin(
+    callback: CallbackQuery, widget: Button, dialog_manager: DialogManager
+) -> None:
+    pinned = bool(dialog_manager.dialog_data.get("broadcast_pin_message", False))
+    dialog_manager.dialog_data["broadcast_pin_message"] = not pinned
+    await callback.answer(
+        "Закрепление выключено" if pinned else "Пост будет закреплён"
+    )
+
+
+async def cycle_broadcast_repeat(
+    callback: CallbackQuery, widget: Button, dialog_manager: DialogManager
+) -> None:
+    current = dialog_manager.dialog_data.get("broadcast_repeat_hours")
+    try:
+        next_index = (REPEAT_CYCLE.index(current) + 1) % len(REPEAT_CYCLE)
+    except ValueError:
+        next_index = 0
+    dialog_manager.dialog_data["broadcast_repeat_hours"] = REPEAT_CYCLE[next_index]
+    await callback.answer()
+
+
 async def process_broadcast_content(
     message: Message, widget: MessageInput, dialog_manager: DialogManager
 ) -> None:
@@ -326,6 +378,86 @@ async def finish_album(
     dialog_manager.dialog_data.pop("album_chat_id", None)
     dialog_manager.dialog_data.pop("album_items_count", None)
     await dialog_manager.switch_to(AdminSG.broadcast_menu)
+
+
+async def replace_broadcast_media(
+    message: Message, widget: MessageInput, dialog_manager: DialogManager
+) -> None:
+    new_draft = extract_single_draft(message)
+    if new_draft is None or new_draft["kind"] == "text":
+        await message.answer(
+            "Отправьте медиафайл: фото, видео, документ, аудио или GIF."
+        )
+        return
+
+    old_draft = dialog_manager.dialog_data.get("broadcast_draft") or {}
+    if not new_draft.get("caption") and new_draft["kind"] in {
+        "photo",
+        "video",
+        "document",
+        "audio",
+        "animation",
+        "voice",
+    }:
+        prev_text = ""
+        prev_entities: list[dict] = []
+        if old_draft.get("kind") == "text":
+            prev_text = old_draft.get("text") or ""
+            prev_entities = old_draft.get("entities") or []
+        elif old_draft.get("kind") == "album":
+            items = sorted(
+                old_draft.get("items", []), key=lambda item: item["message_id"]
+            )
+            if items:
+                if old_draft.get("caption_edited"):
+                    prev_text = items[0].get("edited_caption") or ""
+                    prev_entities = items[0].get("edited_caption_entities") or []
+                else:
+                    prev_text = items[0].get("caption") or ""
+                    prev_entities = items[0].get("caption_entities") or []
+        else:
+            prev_text = old_draft.get("caption") or ""
+            prev_entities = old_draft.get("caption_entities") or []
+
+        if prev_text and len(prev_text) <= 1024:
+            new_draft["caption"] = prev_text
+            new_draft["caption_entities"] = prev_entities
+
+    dialog_manager.dialog_data["broadcast_draft"] = new_draft
+    await dialog_manager.switch_to(AdminSG.broadcast_menu)
+
+
+async def remove_broadcast_media(
+    callback: CallbackQuery, widget: Button, dialog_manager: DialogManager
+) -> None:
+    draft = dialog_manager.dialog_data.get("broadcast_draft") or {}
+    text = ""
+    entities: list[dict] = []
+    if draft.get("kind") == "album":
+        items = sorted(draft.get("items", []), key=lambda item: item["message_id"])
+        if items:
+            if draft.get("caption_edited"):
+                text = items[0].get("edited_caption") or ""
+                entities = items[0].get("edited_caption_entities") or []
+            else:
+                text = items[0].get("caption") or ""
+                entities = items[0].get("caption_entities") or []
+    else:
+        text = draft.get("caption") or ""
+        entities = draft.get("caption_entities") or []
+
+    if text.strip():
+        dialog_manager.dialog_data["broadcast_draft"] = {
+            "kind": "text",
+            "text": text,
+            "entities": entities,
+        }
+        await callback.answer("Медиа удалено")
+        await dialog_manager.switch_to(AdminSG.broadcast_menu)
+    else:
+        reset_broadcast_data(dialog_manager)
+        await callback.answer("Медиа удалено, отправьте новый пост")
+        await dialog_manager.switch_to(AdminSG.broadcast_content)
 
 
 async def edit_broadcast_text(
@@ -501,30 +633,48 @@ async def preview_broadcast(
 
     bot = dialog_manager.middleware_data["bot"]
     buttons = dialog_manager.dialog_data.get("broadcast_buttons") or []
+    disable_notification = bool(
+        dialog_manager.dialog_data.get("broadcast_disable_notification", False)
+    )
     try:
         await send_draft(
             bot,
             chat_id=callback.message.chat.id,
             draft=copy.deepcopy(draft),
             buttons=copy.deepcopy(buttons),
+            disable_notification=disable_notification,
         )
     except Exception as error:
         logger.exception("Broadcast preview failed")
         await callback.answer(f"Не удалось отправить превью: {error}", show_alert=True)
         return
 
-    await callback.answer("Превью отправлено ниже")
+    await callback.answer("Копия поста отправлена ниже")
 
 
 async def _run_broadcast(
-    *, bot: Bot, db: DB, draft: dict, buttons: list[dict], admin_id: int
+    *,
+    bot: Bot,
+    db: DB,
+    draft: dict,
+    buttons: list[dict],
+    admin_id: int,
+    disable_notification: bool = False,
+    pin_message: bool = False,
 ) -> None:
     global broadcast_is_running
     try:
         async with broadcast_lock:
+            broadcast_is_running = True
             try:
                 await broadcast_draft(
-                    bot=bot, db=db, draft=draft, buttons=buttons, admin_id=admin_id
+                    bot=bot,
+                    db=db,
+                    draft=draft,
+                    buttons=buttons,
+                    admin_id=admin_id,
+                    disable_notification=disable_notification,
+                    pin_message=pin_message,
                 )
             except Exception:
                 logger.exception("Broadcast task failed")
@@ -538,14 +688,145 @@ async def _run_broadcast(
                     )
                 except Exception:
                     logger.exception("Cannot notify admin about broadcast failure")
-    finally:
-        broadcast_is_running = False
+            finally:
+                broadcast_is_running = False
+    except asyncio.CancelledError:
+        raise
+
+
+async def _run_scheduled_loop(
+    *,
+    bot: Bot,
+    db: DB,
+    draft: dict,
+    buttons: list[dict],
+    admin_id: int,
+    disable_notification: bool,
+    pin_message: bool,
+    initial_delay: float,
+    repeat_hours: int | None,
+) -> None:
+    try:
+        if initial_delay > 0:
+            await asyncio.sleep(initial_delay)
+
+        while True:
+            await _run_broadcast(
+                bot=bot,
+                db=db,
+                draft=copy.deepcopy(draft),
+                buttons=copy.deepcopy(buttons),
+                admin_id=admin_id,
+                disable_notification=disable_notification,
+                pin_message=pin_message,
+            )
+            if not repeat_hours:
+                return
+            await asyncio.sleep(repeat_hours * 3600)
+    except asyncio.CancelledError:
+        logger.info("Scheduled broadcast cancelled")
+
+
+def schedule_time_factory(value: str) -> datetime:
+    raw = value.strip().lower()
+    now = datetime.now(MSK_TZ)
+
+    rel = re.fullmatch(r"(\d+)\s*(м|m|мин|ч|h|час|д|d|дн)", raw)
+    if rel:
+        amount = int(rel.group(1))
+        unit = rel.group(2)
+        if amount <= 0:
+            raise ValueError("Delay must be positive")
+        if unit in {"м", "m", "мин"}:
+            return now + timedelta(minutes=amount)
+        if unit in {"ч", "h", "час"}:
+            return now + timedelta(hours=amount)
+        return now + timedelta(days=amount)
+
+    for fmt in ("%d.%m.%Y %H:%M", "%d.%m %H:%M", "%H:%M"):
+        try:
+            parsed = datetime.strptime(raw, fmt)
+        except ValueError:
+            continue
+        if fmt == "%H:%M":
+            target = now.replace(
+                hour=parsed.hour, minute=parsed.minute, second=0, microsecond=0
+            )
+            if target <= now:
+                target += timedelta(days=1)
+            return target
+        if fmt == "%d.%m %H:%M":
+            target = parsed.replace(year=now.year, tzinfo=MSK_TZ)
+        else:
+            target = parsed.replace(tzinfo=MSK_TZ)
+        if target <= now:
+            raise ValueError("Scheduled time must be in the future")
+        return target
+
+    raise ValueError("Invalid schedule time format")
+
+
+async def invalid_schedule_time(
+    message: Message,
+    widget: ManagedTextInput[datetime],
+    dialog_manager: DialogManager,
+    error: ValueError,
+) -> None:
+    await message.answer(
+        "Не удалось распознать время. "
+        "Примеры: 30м, 2ч, 1д, 18:30 или 25.12.2026 18:30 (МСК)."
+    )
+
+
+async def schedule_broadcast(
+    message: Message,
+    widget: ManagedTextInput[datetime],
+    dialog_manager: DialogManager,
+    target_time: datetime,
+) -> None:
+    draft = dialog_manager.dialog_data.get("broadcast_draft")
+    if not draft:
+        await message.answer("Сначала загрузите контент рассылки.")
+        await dialog_manager.switch_to(AdminSG.broadcast_content)
+        return
+
+    delay = max(0.0, (target_time - datetime.now(MSK_TZ)).total_seconds())
+    repeat_hours = dialog_manager.dialog_data.get("broadcast_repeat_hours")
+    disable_notification = bool(
+        dialog_manager.dialog_data.get("broadcast_disable_notification", False)
+    )
+    pin_message = bool(dialog_manager.dialog_data.get("broadcast_pin_message", False))
+
+    task = asyncio.create_task(
+        _run_scheduled_loop(
+            bot=dialog_manager.middleware_data["bot"],
+            db=_db(dialog_manager),
+            draft=copy.deepcopy(draft),
+            buttons=copy.deepcopy(
+                dialog_manager.dialog_data.get("broadcast_buttons") or []
+            ),
+            admin_id=message.from_user.id,
+            disable_notification=disable_notification,
+            pin_message=pin_message,
+            initial_delay=delay,
+            repeat_hours=repeat_hours,
+        )
+    )
+    scheduled_broadcast_tasks.add(task)
+    task.add_done_callback(scheduled_broadcast_tasks.discard)
+
+    reset_broadcast_data(dialog_manager)
+    repeat_note = f" (автоповтор каждые {repeat_hours} ч)" if repeat_hours else ""
+    formatted_time = target_time.strftime("%d.%m.%Y %H:%M")
+    await message.answer(
+        f"Рассылка запланирована на {formatted_time} МСК{repeat_note}."
+    )
+    await dialog_manager.switch_to(AdminSG.menu)
 
 
 async def start_broadcast(
     callback: CallbackQuery, widget: Button, dialog_manager: DialogManager
 ) -> None:
-    global broadcast_is_running
     if broadcast_is_running or broadcast_lock.locked():
         await callback.answer("Другая рассылка уже выполняется", show_alert=True)
         return
@@ -561,20 +842,44 @@ async def start_broadcast(
     buttons_copy = copy.deepcopy(
         dialog_manager.dialog_data.get("broadcast_buttons") or []
     )
+    disable_notification = bool(
+        dialog_manager.dialog_data.get("broadcast_disable_notification", False)
+    )
+    pin_message = bool(dialog_manager.dialog_data.get("broadcast_pin_message", False))
+    repeat_hours = dialog_manager.dialog_data.get("broadcast_repeat_hours")
     admin_id = callback.from_user.id
 
-    broadcast_is_running = True
-    task = asyncio.create_task(
-        _run_broadcast(
-            bot=bot,
-            db=db,
-            draft=draft_copy,
-            buttons=buttons_copy,
-            admin_id=admin_id,
+    if repeat_hours:
+        task = asyncio.create_task(
+            _run_scheduled_loop(
+                bot=bot,
+                db=db,
+                draft=draft_copy,
+                buttons=buttons_copy,
+                admin_id=admin_id,
+                disable_notification=disable_notification,
+                pin_message=pin_message,
+                initial_delay=0.0,
+                repeat_hours=repeat_hours,
+            )
         )
-    )
-    broadcast_tasks.add(task)
-    task.add_done_callback(broadcast_tasks.discard)
+        scheduled_broadcast_tasks.add(task)
+        task.add_done_callback(scheduled_broadcast_tasks.discard)
+    else:
+        task = asyncio.create_task(
+            _run_broadcast(
+                bot=bot,
+                db=db,
+                draft=draft_copy,
+                buttons=buttons_copy,
+                admin_id=admin_id,
+                disable_notification=disable_notification,
+                pin_message=pin_message,
+            )
+        )
+        broadcast_tasks.add(task)
+        task.add_done_callback(broadcast_tasks.discard)
+
     reset_broadcast_data(dialog_manager)
     await callback.answer("Рассылка запущена в фоне")
     await dialog_manager.switch_to(AdminSG.menu)

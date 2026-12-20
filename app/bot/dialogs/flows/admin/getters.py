@@ -1,7 +1,9 @@
 from html import escape
 
+from aiogram.enums import ContentType
 from aiogram.types import User
 from aiogram_dialog import DialogManager
+from aiogram_dialog.api.entities import MediaAttachment, MediaId
 
 from app.bot.constants import OWNER_ID, is_owner
 from app.bot.dialogs.flows.admin.albums import album_buffer
@@ -14,6 +16,33 @@ ROLE_LABELS = {
     UserRole.OWNER: "владелец",
     UserRole.ADMIN: "админ",
     UserRole.USER: "пользователь",
+}
+
+REPEAT_LABELS = {
+    None: "нет",
+    6: "каждые 6 ч",
+    12: "каждые 12 ч",
+    24: "каждые 24 ч",
+    168: "каждые 7 дн",
+}
+
+MEDIA_CONTENT_TYPES = {
+    "photo": ContentType.PHOTO,
+    "video": ContentType.VIDEO,
+    "document": ContentType.DOCUMENT,
+    "audio": ContentType.AUDIO,
+    "animation": ContentType.ANIMATION,
+    "voice": ContentType.VOICE,
+}
+
+CAPTIONABLE_KINDS = {
+    "photo",
+    "video",
+    "document",
+    "audio",
+    "animation",
+    "voice",
+    "album",
 }
 
 
@@ -54,12 +83,19 @@ def _draft_text(draft: dict) -> str:
 
 async def get_admin_menu(
     dialog_manager: DialogManager, event_from_user: User, **kwargs
-) -> dict[str, str]:
+) -> dict:
+    from app.bot.dialogs.flows.admin.handlers import scheduled_broadcast_tasks
+
     name = escape(event_from_user.first_name or "админ", quote=False)
+    scheduled_count = len(scheduled_broadcast_tasks)
     return {
         "menu_text": (
             f"<b>Админ-панель SpotiSave</b>\n\nВы вошли как {name}.\nВыберите модуль:"
-        )
+        ),
+        "has_scheduled_broadcasts": scheduled_count > 0,
+        "scheduled_broadcasts_button": (
+            f"Остановить запланированные рассылки ({scheduled_count})"
+        ),
     }
 
 
@@ -94,9 +130,9 @@ async def get_bot_settings(dialog_manager: DialogManager, **kwargs) -> dict:
     return {
         "settings_text": text,
         "maintenance_button": (
-            "🔴 Выключить режим обслуживания"
+            "Выключить режим обслуживания"
             if maintenance
-            else "🟢 Включить режим обслуживания"
+            else "Включить режим обслуживания"
         ),
         "has_welcome_sticker": bool(sticker_id),
     }
@@ -163,9 +199,9 @@ async def get_user_detail(dialog_manager: DialogManager, **kwargs) -> dict:
     can_manage_target = user.user_id != OWNER_ID
     return {
         "user_text": text,
-        "ban_button": "✅ Разблокировать" if user.banned else "🚫 Заблокировать",
+        "ban_button": "Разблокировать" if user.banned else "Заблокировать",
         "admin_button": (
-            "➖ Снять админа" if user.role == UserRole.ADMIN else "🛡 Назначить админом"
+            "Снять админа" if user.role == UserRole.ADMIN else "Назначить админом"
         ),
         "can_manage_target": can_manage_target,
         "can_change_role": can_manage_target and current_admin,
@@ -190,7 +226,7 @@ async def get_admins(dialog_manager: DialogManager, **kwargs) -> dict:
             removable.append(
                 {
                     "user_id": user.user_id,
-                    "label": f"➖ {raw_name} · {raw_username}",
+                    "label": f"Убрать: {raw_name} · {raw_username}",
                 }
             )
 
@@ -235,48 +271,70 @@ async def get_broadcast_content(dialog_manager: DialogManager, **kwargs) -> dict
 async def get_broadcast_menu(dialog_manager: DialogManager, **kwargs) -> dict:
     draft = _draft(dialog_manager)
     buttons = dialog_manager.dialog_data.get("broadcast_buttons") or []
-    kind = draft.get("kind", "—")
-    content_label = CONTENT_TYPE_LABELS.get(kind, kind)
-    content_text = _draft_text(draft).strip()
-    snippet = escape(content_text[:250], quote=False) if content_text else "—"
-    if len(content_text) > 250:
-        snippet += "…"
+    disable_notification = bool(
+        dialog_manager.dialog_data.get("broadcast_disable_notification", False)
+    )
+    pin_message = bool(dialog_manager.dialog_data.get("broadcast_pin_message", False))
 
-    buttons_lines = []
-    for index, button in enumerate(buttons, 1):
-        text = escape(button["text"], quote=False)
-        url = escape(button["url"], quote=True)
-        icon = " · premium icon" if button.get("icon_custom_emoji_id") else ""
-        buttons_lines.append(f"{index}. {text} — {url}{icon}")
-    buttons_text = "\n".join(buttons_lines) if buttons_lines else "не добавлены"
+    kind = draft.get("kind", "text")
+    content_text = _draft_text(draft)
+    escaped_text = escape(content_text, quote=False)
 
-    album_keyboard_note = ""
-    if kind == "album" and buttons:
-        album_keyboard_note = (
-            "\n\n⚠️ Telegram не позволяет прикрепить inline-кнопки к самому альбому, "
-            "поэтому они уйдут отдельным компактным сообщением сразу после него."
+    post_media: MediaAttachment | None = None
+    if kind in MEDIA_CONTENT_TYPES and draft.get("file_id"):
+        post_media = MediaAttachment(
+            MEDIA_CONTENT_TYPES[kind],
+            file_id=MediaId(draft["file_id"]),
         )
+        post_text = escaped_text
+    elif kind == "text":
+        post_text = escaped_text or "—"
+    elif kind == "album":
+        count = len(draft.get("items", []))
+        header = f"<b>Альбом ({count} элементов)</b>"
+        post_text = f"{header}\n\n{escaped_text}" if escaped_text else header
+    else:
+        label = CONTENT_TYPE_LABELS.get(kind, kind)
+        post_text = f"<b>Пост ({label})</b>"
+
+    is_text_post = kind == "text"
+    is_captionable_media = kind in CAPTIONABLE_KINDS
+    is_other_media = not is_text_post and not is_captionable_media
+
+    caption_button = (
+        "Изменить описание" if content_text.strip() else "Добавить описание"
+    )
+    buttons_label = f"Кнопки ({len(buttons)})" if buttons else "Кнопки"
 
     return {
-        "broadcast_menu_text": (
-            "<b>Конструктор рассылки</b>\n\n"
-            f"Тип контента: <b>{content_label}</b>\n"
-            f"Текст/описание:\n{snippet}\n\n"
-            f"Кнопки:\n{buttons_text}"
-            f"{album_keyboard_note}"
+        "post_media": post_media,
+        "post_text": post_text,
+        "is_text_post": is_text_post,
+        "is_captionable_media": is_captionable_media,
+        "is_other_media": is_other_media,
+        "caption_button": caption_button,
+        "notification_button": (
+            "Уведомление: выкл" if disable_notification else "Уведомление: вкл"
         ),
-        "has_content_text": bool(content_text)
-        or kind
-        in {
-            "text",
-            "album",
-            "photo",
-            "video",
-            "document",
-            "audio",
-            "animation",
-            "voice",
-        },
+        "buttons_label": buttons_label,
+        "pin_button": "Закрепить: да" if pin_message else "Закрепить: нет",
+    }
+
+
+async def get_broadcast_media(dialog_manager: DialogManager, **kwargs) -> dict:
+    draft = _draft(dialog_manager)
+    kind = draft.get("kind", "text")
+    has_media = kind != "text"
+    text = (
+        "Отправьте новое медиа (фото, видео, документ, аудио или GIF), "
+        "чтобы заменить текущее, или удалите медиа."
+        if has_media
+        else "Отправьте фото, видео, документ, аудио или GIF, "
+        "чтобы прикрепить к тексту поста."
+    )
+    return {
+        "media_prompt_text": text,
+        "can_remove_media": has_media,
     }
 
 
@@ -285,7 +343,7 @@ async def get_broadcast_buttons(dialog_manager: DialogManager, **kwargs) -> dict
     items = [
         {
             "index": index,
-            "label": f"❌ {button['text']}",
+            "label": f"Удалить: {button['text']}",
         }
         for index, button in enumerate(buttons)
     ]
@@ -305,12 +363,30 @@ async def get_broadcast_confirm(dialog_manager: DialogManager, **kwargs) -> dict
     buttons = dialog_manager.dialog_data.get("broadcast_buttons") or []
     draft = _draft(dialog_manager)
     kind = draft.get("kind", "—")
+    disable_notification = bool(
+        dialog_manager.dialog_data.get("broadcast_disable_notification", False)
+    )
+    pin_message = bool(dialog_manager.dialog_data.get("broadcast_pin_message", False))
+    repeat_hours = dialog_manager.dialog_data.get("broadcast_repeat_hours")
+    repeat_label = REPEAT_LABELS.get(repeat_hours, f"каждые {repeat_hours} ч")
+
+    album_note = ""
+    if kind == "album" and buttons:
+        album_note = (
+            "\n\nПримечание: Telegram не прикрепляет inline-кнопки к альбому, "
+            "поэтому они уйдут отдельным сообщением сразу после него."
+        )
+
     return {
         "confirm_text": (
-            "<b>Подтверждение рассылки</b>\n\n"
+            "<b>НАСТРОЙКИ ОТПРАВКИ</b>\n\n"
+            "Пост готов к рассылке.\n\n"
             f"Тип: <b>{CONTENT_TYPE_LABELS.get(kind, kind)}</b>\n"
-            f"Кнопок: <b>{len(buttons)}</b>\n"
-            f"Активных получателей: <b>{len(recipients)}</b>\n\n"
-            "После запуска рассылка выполнится в фоне, а итог придёт в этот чат."
-        )
+            f"Получателей: <b>{len(recipients)}</b>\n"
+            f"Уведомление: <b>{'выкл' if disable_notification else 'вкл'}</b>\n"
+            f"Закрепить: <b>{'да' if pin_message else 'нет'}</b>\n"
+            f"Кнопок: <b>{len(buttons)}</b>"
+            f"{album_note}"
+        ),
+        "repeat_button": f"Автоповтор: {repeat_label}",
     }
