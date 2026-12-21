@@ -1,4 +1,4 @@
-start-hello = Привет, { $username } 👋!
+start-hello = Привет, { $username } <tg-emoji emoji-id="5472055112702629499">👋</tg-emoji>
               {""}
 
 bot-desription = Вы можете скинуть мне ссылку на плейлист, альбом или трек Spotify и получить MP3.
