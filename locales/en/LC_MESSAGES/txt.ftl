@@ -64,6 +64,39 @@ spotify-busy = Another link is currently being processed. Please try again in a 
 
 spotify-preparing = Preparing MP3…
 
+spotify-loading-collection = Loading track list…
+
+spotify-collection-queued = { $title } · { $count ->
+                              [one] { $count } track
+                             *[other] { $count } tracks
+                            }. Added to queue, starting download…
+
+spotify-picker-summary = Tracks: { $total } · Selected: { $selected }
+
+spotify-picker-search-active = Search: “{ $query }” (found: { $found })
+
+spotify-picker-no-matches = No tracks match your query.
+
+spotify-picker-hint = Tap tracks to select them, then press “Download”.
+
+spotify-picker-download-selected = Download ({ $count })
+
+spotify-picker-download-all = Download all ({ $count })
+
+spotify-picker-select-all = Select all
+
+spotify-picker-clear = Clear
+
+spotify-picker-search-btn = Search
+
+spotify-picker-search-reset = Reset search
+
+spotify-picker-search-prompt = Send a track title or artist name to search:
+
+spotify-picker-back = ← Back
+
+spotify-picker-cancel = Cancel
+
 spotify-metadata-failed = Failed to fetch Spotify metadata. Please try again later.
 
 spotify-playlist-fallback = Spotify Playlist

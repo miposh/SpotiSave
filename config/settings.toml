@@ -40,4 +40,4 @@
         SPOTSAVER_BASE_URL = 'https://spotsaver.net'
         HTTP_TIMEOUT = 60.0
         MAX_AUDIO_SIZE = 50000000
-        MAX_CONCURRENT_DOWNLOADS = 1
+        MAX_CONCURRENT_DOWNLOADS = 3

@@ -11,21 +11,27 @@ from app.services.spotify.links import (
     SpotifyLink,
     SpotifyLinkKind,
     parse_spotify_url,
-    spotify_track_url,
-    spotify_url,
+)
+from app.services.spotify.queue import (
+    SpotifyDownloadJob,
+    SpotifyDownloadQueue,
+    SpotifyDownloadWorker,
+    ensure_spotify_download_stream,
 )
 
 __all__ = [
-    "DownloadSlotBusy",
     "DownloadedTrack",
+    "DownloadSlotBusy",
     "InvalidSpotifyUrl",
     "SPOTIFY_URL_PREFIX_RE",
     "SpotifyCollection",
+    "SpotifyDownloadJob",
+    "SpotifyDownloadQueue",
     "SpotifyDownloadService",
+    "SpotifyDownloadWorker",
     "SpotifyLink",
     "SpotifyLinkKind",
     "TrackUnavailable",
+    "ensure_spotify_download_stream",
     "parse_spotify_url",
-    "spotify_track_url",
-    "spotify_url",
 ]

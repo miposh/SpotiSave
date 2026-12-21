@@ -85,9 +85,21 @@ class SpotifyConfig(BaseModel):
         description="Maximum MP3 file size in bytes accepted for Telegram upload.",
     )
     max_concurrent_downloads: int = Field(
-        default=1,
+        default=3,
         ge=1,
-        description="Maximum number of Spotify links processed concurrently.",
+        description="Maximum number of Spotify download jobs processed concurrently.",
+    )
+    queue_stream: str = Field(
+        default="spotify_downloads_stream",
+        description="NATS JetStream stream name for queued Spotify download jobs.",
+    )
+    queue_subject: str = Field(
+        default="spotify.downloads.jobs",
+        description="NATS JetStream subject for queued Spotify download jobs.",
+    )
+    queue_durable_name: str = Field(
+        default="spotify_downloads_worker",
+        description="Durable pull-consumer name for Spotify download workers.",
     )
 
 

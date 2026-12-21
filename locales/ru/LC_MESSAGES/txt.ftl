@@ -65,6 +65,40 @@ spotify-busy = Сейчас обрабатывается другая ссылк
 
 spotify-preparing = Готовлю MP3…
 
+spotify-loading-collection = Загружаю список треков…
+
+spotify-collection-queued = { $title } · { $count ->
+                              [one] { $count } трек
+                              [few] { $count } трека
+                             *[other] { $count } треков
+                            }. Добавлено в очередь, начинаю скачивание…
+
+spotify-picker-summary = Треков: { $total } · Выбрано: { $selected }
+
+spotify-picker-search-active = Поиск: «{ $query }» (найдено: { $found })
+
+spotify-picker-no-matches = По запросу ничего не найдено.
+
+spotify-picker-hint = Нажмите на нужные треки, затем «Скачать».
+
+spotify-picker-download-selected = Скачать ({ $count })
+
+spotify-picker-download-all = Скачать все ({ $count })
+
+spotify-picker-select-all = Выбрать все
+
+spotify-picker-clear = Снять выбор
+
+spotify-picker-search-btn = Поиск
+
+spotify-picker-search-reset = Сбросить поиск
+
+spotify-picker-search-prompt = Отправьте название трека или исполнителя для поиска:
+
+spotify-picker-back = ← Назад
+
+spotify-picker-cancel = Отмена
+
 spotify-metadata-failed = Не удалось получить метаданные Spotify. Попробуйте позже.
 
 spotify-playlist-fallback = Плейлист Spotify

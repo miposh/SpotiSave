@@ -16,7 +16,11 @@ from fluentogram import TranslatorHub
 
 from app.bot.dialogs.flows import dialogs
 from app.bot.handlers import routers
-from app.bot.handlers.errors import on_outdated_intent, on_unknown_intent, on_unknown_state
+from app.bot.handlers.errors import (
+    on_outdated_intent,
+    on_unknown_intent,
+    on_unknown_state,
+)
 from app.bot.i18n.translator_hub import create_translator_hub
 from app.bot.middlewares.database import DataBaseMiddleware
 from app.bot.middlewares.get_user import GetUserMiddleware
@@ -29,7 +33,12 @@ from app.infrastructure.storage.nats_connect import connect_to_nats
 from app.infrastructure.storage.storage.nats_storage import NatsStorage
 from app.services.delay_service.start_consumer import start_delayed_consumer
 from app.services.scheduler.taskiq_broker import broker, redis_source
-from app.services.spotify import SpotifyDownloadService
+from app.services.spotify import (
+    SpotifyDownloadQueue,
+    SpotifyDownloadService,
+    SpotifyDownloadWorker,
+    ensure_spotify_download_stream,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +82,22 @@ async def main(project_root: Path | str, config: AppConfig):
     )
 
     spotify_downloader = SpotifyDownloadService(config=config.spotify)
+    await ensure_spotify_download_stream(
+        js=js,
+        stream=config.spotify.queue_stream,
+        subject=config.spotify.queue_subject,
+    )
+    spotify_queue = SpotifyDownloadQueue(js=js, subject=config.spotify.queue_subject)
+    spotify_worker = SpotifyDownloadWorker(
+        js=js,
+        bot=bot,
+        downloader=spotify_downloader,
+        translator_hub=translator_hub,
+        stream=config.spotify.queue_stream,
+        subject=config.spotify.queue_subject,
+        durable_name=config.spotify.queue_durable_name,
+        concurrency=config.spotify.max_concurrent_downloads,
+    )
 
     dp.workflow_data.update(
         redis_source=redis_source,
@@ -81,6 +106,7 @@ async def main(project_root: Path | str, config: AppConfig):
         translator_hub=translator_hub,
         db_pool=db_pool,
         spotify_downloader=spotify_downloader,
+        spotify_queue=spotify_queue,
     )
 
     logger.info("Registering error handlers")
@@ -127,7 +153,8 @@ async def main(project_root: Path | str, config: AppConfig):
     logger.info("Starting taskiq broker")
     await broker.startup()
 
-    # Launch polling and delayed message consumer
+    # Launch polling, delayed message consumer, and Spotify download workers
+    spotify_worker_task = asyncio.create_task(spotify_worker.run())
     try:
         await asyncio.gather(
             dp.start_polling(
@@ -150,6 +177,8 @@ async def main(project_root: Path | str, config: AppConfig):
         # Re-raise so the process exits non-zero and a supervisor restarts it.
         raise
     finally:
+        spotify_worker_task.cancel()
+        await asyncio.gather(spotify_worker_task, return_exceptions=True)
         await nc.close()
         logger.info("Connection to NATS closed")
         await db_pool.close()
