@@ -2,8 +2,9 @@ import logging
 
 from aiogram import Bot
 from aiogram.enums import BotCommandScopeType
+from aiogram.exceptions import TelegramAPIError
 from aiogram.types import BotCommandScopeChat, CallbackQuery
-from aiogram_dialog import DialogManager
+from aiogram_dialog import DialogManager, ShowMode
 from aiogram_dialog.widgets.kbd import Button, ManagedRadio
 from fluentogram import TranslatorHub, TranslatorRunner
 
@@ -59,4 +60,11 @@ async def cancel_set_lang(
     widget: Button,
     dialog_manager: DialogManager,
 ) -> None:
-    await dialog_manager.done()
+    if len(dialog_manager.current_stack().intents) > 1:
+        await dialog_manager.done(show_mode=ShowMode.DELETE_AND_SEND)
+        return
+    try:
+        await callback.message.delete()
+    except TelegramAPIError:
+        pass
+    await dialog_manager.done(show_mode=ShowMode.NO_UPDATE)

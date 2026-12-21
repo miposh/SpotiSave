@@ -4,7 +4,6 @@ from aiogram_dialog import Dialog, Window
 from aiogram_dialog.widgets.input import TextInput
 from aiogram_dialog.widgets.kbd import (
     Button,
-    Cancel,
     Row,
     ScrollingGroup,
     Select,
@@ -17,9 +16,11 @@ from app.bot.dialogs.flows.spotify.getters import (
     get_track_picker,
 )
 from app.bot.dialogs.flows.spotify.handlers import (
+    on_cancel_picker,
     on_clear_selection,
     on_download_selected,
     on_reset_search,
+    on_search_back,
     on_search_submitted,
     on_select_all_visible,
     on_spotify_dialog_start,
@@ -73,7 +74,11 @@ spotify_dialog = Dialog(
             ),
         ),
         Row(
-            Cancel(Format("{cancel_label}"), id="spotify_cancel"),
+            Button(
+                Format("{cancel_label}"),
+                id="spotify_cancel",
+                on_click=on_cancel_picker,
+            ),
             Button(
                 Format("{download_button}"),
                 id="spotify_download_btn",
@@ -89,10 +94,10 @@ spotify_dialog = Dialog(
             id="spotify_search_input",
             on_success=on_search_submitted,
         ),
-        SwitchTo(
+        Button(
             Format("{back_label}"),
             id="spotify_search_back",
-            state=SpotifySG.select_tracks,
+            on_click=on_search_back,
         ),
         getter=get_search_prompt,
         state=SpotifySG.search,

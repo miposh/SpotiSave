@@ -1,7 +1,8 @@
 from html import escape
 
+from aiogram.exceptions import TelegramAPIError
 from aiogram.types import CallbackQuery, Message
-from aiogram_dialog import DialogManager
+from aiogram_dialog import DialogManager, ShowMode
 from aiogram_dialog.widgets.input import ManagedTextInput
 from aiogram_dialog.widgets.kbd import Button, Select
 from fluentogram import TranslatorRunner
@@ -82,6 +83,26 @@ async def on_search_submitted(
     await dialog_manager.switch_to(SpotifySG.select_tracks)
 
 
+async def on_search_back(
+    callback: CallbackQuery, widget: Button, dialog_manager: DialogManager
+) -> None:
+    await callback.answer()
+    await dialog_manager.switch_to(
+        SpotifySG.select_tracks, show_mode=ShowMode.DELETE_AND_SEND
+    )
+
+
+async def on_cancel_picker(
+    callback: CallbackQuery, widget: Button, dialog_manager: DialogManager
+) -> None:
+    await callback.answer()
+    try:
+        await callback.message.delete()
+    except TelegramAPIError:
+        pass
+    await dialog_manager.done(show_mode=ShowMode.NO_UPDATE)
+
+
 async def on_download_selected(
     callback: CallbackQuery, widget: Button, dialog_manager: DialogManager
 ) -> None:
@@ -128,10 +149,14 @@ async def on_download_selected(
     )
 
     await callback.answer()
+    try:
+        await callback.message.delete()
+    except TelegramAPIError:
+        pass
     await callback.message.answer(
         i18n.spotify.collection.queued(
             title=escape(title, quote=False),
             count=len(job_items),
         )
     )
-    await dialog_manager.done()
+    await dialog_manager.done(show_mode=ShowMode.NO_UPDATE)
